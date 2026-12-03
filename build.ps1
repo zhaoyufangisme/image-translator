@@ -6,17 +6,24 @@ Set-Location $PSScriptRoot
 python -m pip install --quiet -r requirements.txt pyinstaller
 python assets\make_icon.py
 
-# 本地离线翻译模型（opus-mt-zh-en 的 CTranslate2 版本，约 150MB，不放进 git，打包前自动下载）
-$model = "models\opus-mt-zh-en"
-if (-not (Test-Path "$model\model.bin")) {
-  New-Item -ItemType Directory -Force $model | Out-Null
-  $ProgressPreference = "SilentlyContinue"
-  foreach ($f in "config.json", "model.bin", "shared_vocabulary.json", "source.spm", "target.spm") {
-    Invoke-WebRequest "https://huggingface.co/gaudi/opus-mt-zh-en-ctranslate2/resolve/main/$f" -OutFile "$model\$f" -UseBasicParsing
+# 本机离线翻译模型（opus-mt 的 CTranslate2 版本，每个约 150MB，不放进 git，打包前自动下载）
+foreach ($name in "opus-mt-zh-en", "opus-mt-en-zh") {
+  $model = "models\$name"
+  if (-not (Test-Path "$model\model.bin")) {
+    New-Item -ItemType Directory -Force $model | Out-Null
+    $ProgressPreference = "SilentlyContinue"
+    foreach ($f in "config.json", "model.bin", "shared_vocabulary.json", "source.spm", "target.spm") {
+      Invoke-WebRequest "https://huggingface.co/gaudi/$name-ctranslate2/resolve/main/$f" -OutFile "$model\$f" -UseBasicParsing
+    }
   }
 }
+Remove-Item models\*\README.md -ErrorAction SilentlyContinue
+
+# wordninja 是单文件模块，词表在旁边的 wordninja\ 文件夹里，要单独带上
+$wn = python -c "import wordninja, os; print(os.path.join(os.path.dirname(wordninja.__file__), 'wordninja'))"
 
 python -m PyInstaller --noconfirm --clean --windowed --name YiTu `
+  --add-data "$wn;wordninja" --hidden-import wordninja `
   --icon assets\icon.ico `
   --add-data "assets;assets" `
   --add-data "models;models" `

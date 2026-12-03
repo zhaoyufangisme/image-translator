@@ -6,3 +6,4 @@ requests>=2.31
 tkinterdnd2>=0.4
 ctranslate2>=4.5
 sentencepiece>=0.2
+wordninja>=2.0

@@ -20,6 +20,7 @@ HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import clipboard_win  # noqa: E402
 import config  # noqa: E402
+import currency  # noqa: E402
 import render_translation as rt  # noqa: E402
 import offline  # noqa: E402
 import translators  # noqa: E402
@@ -32,12 +33,12 @@ except Exception:  # noqa: BLE001
     DND_FILES, BaseTk = None, tk.Tk
 
 APP = "译图"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 CJK = re.compile(r"[一-鿿]")
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
 ALIGN_LABEL = {"auto": "自动", "left": "左对齐", "center": "居中"}
 STATUS = {  # 文字, 颜色
-    "new": ("待翻译", "#8a8a8a"), "busy": ("翻译中…", "#e67e22"), "nozh": ("无中文", "#3498db"),
+    "new": ("待翻译", "#8a8a8a"), "busy": ("翻译中…", "#e67e22"), "nozh": ("无需翻译", "#3498db"),
     "ready": ("已翻译", "#27ae60"), "saved": ("已保存", "#16a085"), "error": ("出错", "#e74c3c"),
 }
 ACCENT = "#ec4a5f"
@@ -48,7 +49,29 @@ _ocr_engine = None
 _ocr_lock = threading.Lock()
 
 
-def ocr(path):
+LATIN = re.compile(r"[A-Za-z]")
+
+
+def needs_translation(text, direction):
+    """中→英：含中文就翻；英→中：至少 2 个英文字母且不含中文（纯数字、价格、单位不翻）。"""
+    if direction == "en-zh":
+        return not CJK.search(text) and len(LATIN.findall(text)) >= 2
+    return bool(CJK.search(text))
+
+
+LONG_WORD = re.compile(r"[A-Za-z]{8,}")
+
+
+def fix_spaces(text):
+    """OCR 识别英文时经常丢空格（Fourbrushesandone），用词频切分补回来（Four brushes and one）。"""
+    try:
+        import wordninja
+        return LONG_WORD.sub(lambda m: " ".join(wordninja.split(m.group(0))), text)
+    except Exception:  # noqa: BLE001  词表缺失等情况：原样返回，不影响识别
+        return text
+
+
+def ocr(path, direction="zh-en"):
     global _ocr_engine
     with _ocr_lock:
         if _ocr_engine is None:
@@ -57,7 +80,11 @@ def ocr(path):
         result, _ = _ocr_engine(rt.read_image(path))
     blocks = []
     for box, text, score in result or []:
-        if CJK.search(text):
+        if direction == "en-zh":
+            if float(score) < 0.8:   # 花体 logo、装饰字容易识别成乱码，置信度低的不翻
+                continue
+            text = fix_spaces(text)
+        if needs_translation(text, direction):
             xs = [p[0] for p in box]
             ys = [p[1] for p in box]
             blocks.append({"text": text, "box": [int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))],
@@ -110,7 +137,14 @@ class YiTu(BaseTk):
         self.bind_all("<Control-V>", self.on_paste)
         self.bind_all("<Control-s>", lambda e: self.save_all())
         self.after(120, self._poll)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
         threading.Thread(target=self._warmup, daemon=True).start()
+
+    def on_close(self):
+        try:
+            config.save(self.cfg)  # 保存汇率金额等
+        finally:
+            self.destroy()
 
     # ======================= 外观 =======================
     def _style(self):
@@ -155,17 +189,28 @@ class YiTu(BaseTk):
         cur_eng = self.cfg.get("engine", "google")
         self.engine_var = tk.StringVar(value=engines.get(cur_eng, engines["google"]))
         eng = ttk.Combobox(bar, textvariable=self.engine_var, values=list(engines.values()),
-                           width=18, state="readonly")
+                           width=26, state="readonly")
         eng.pack(side="right", padx=4)
 
         def on_engine(_e=None):
             key = {v: k for k, v in engines.items()}[self.engine_var.get()]
             self._save_cfg(engine=key)
-            self.set_status("已切换到本地离线翻译：不联网、不耗流量、没有额度限制（质量比谷歌略差，可在右侧修改译文）"
+            self.set_status("已切换到本机Python离线翻译：不联网、不耗流量、没有任何额度限制（质量比谷歌略差，可在右侧修改译文）"
                             if key == "offline" else
-                            f"已切换到 {self.engine_var.get()}：联网翻译，失败或没网时会自动改用本地离线翻译")
+                            f"已切换到 {self.engine_var.get()}：如果没网、被限流或额度用完，会自动改用本机Python离线翻译")
+            if key == "offline":
+                threading.Thread(target=lambda: offline.warmup(self.direction()), daemon=True).start()
         eng.bind("<<ComboboxSelected>>", on_engine)
-        tk.Label(bar, text="翻译引擎", bg="white", fg="#666").pack(side="right")
+        tk.Label(bar, text="翻译方式", bg="white", fg="#666").pack(side="right")
+
+        dirs = translators.DIRECTIONS
+        self.dir_var = tk.StringVar(value=dirs.get(self.cfg.get("direction", "zh-en"), dirs["zh-en"]))
+        dcb = ttk.Combobox(bar, textvariable=self.dir_var, values=list(dirs.values()), width=11, state="readonly")
+        dcb.pack(side="right", padx=(4, 14))
+        dcb.bind("<<ComboboxSelected>>", self.on_direction)
+        tk.Label(bar, text="图片翻译", bg="white", fg="#666").pack(side="right")
+
+        self._build_fx()
 
         foot = tk.Frame(self, bg="white", padx=10, pady=5)
         foot.pack(fill="x", side="bottom")
@@ -218,8 +263,9 @@ class YiTu(BaseTk):
 
         # ---- 右：文字表格 ----
         right = tk.Frame(body, bg="white", padx=8, pady=8)
-        tk.Label(right, text="识别到的中文", bg="white", fg="#222",
-                 font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w")
+        self.table_title = tk.Label(right, text="识别到的中文", bg="white", fg="#222",
+                                    font=("Microsoft YaHei UI", 11, "bold"))
+        self.table_title.pack(anchor="w")
         tk.Label(right, text="双击「英文」修改译文 · 双击「✔」关闭/开启 · 双击「对齐」切换",
                  bg="white", fg="#888").pack(anchor="w", pady=(0, 6))
         self.table = ttk.Treeview(right, columns=("use", "zh", "en", "align"), show="headings")
@@ -232,6 +278,7 @@ class YiTu(BaseTk):
         self.table.bind("<<TreeviewSelect>>", lambda e: self.redraw())
         self.detail_msg = tk.Label(right, text="", bg="white", fg="#e74c3c", wraplength=420, justify="left")
         self.detail_msg.pack(fill="x", pady=4)
+        self._set_headings()
         body.add(right, weight=2)
 
         if DND_FILES:
@@ -239,6 +286,146 @@ class YiTu(BaseTk):
                 w.drop_target_register(DND_FILES)
                 w.dnd_bind("<<Drop>>", self.on_drop)
         self.refresh_grid()
+
+    # ======================= 汇率换算条 =======================
+    def _build_fx(self):
+        """工具栏下方一行：输入金额 + 选币种，实时显示另一种币种的金额。币种记住上次的选择。"""
+        tk.Frame(self, bg="#e6e8ec", height=1).pack(fill="x")
+        fx = tk.Frame(self, bg="#fbfbfc", padx=12, pady=6)
+        fx.pack(fill="x")
+        labels = [currency.label(c) for c, _ in currency.CURRENCIES]
+        self.fx_rates, self.fx_date, self.fx_time = None, "", 0
+        self.fx_amount = tk.StringVar(value=str(self.cfg.get("fx_amount", "100")))
+        self.fx_from = tk.StringVar(value=currency.label(self.cfg.get("fx_from", "CNY")))
+        self.fx_to = tk.StringVar(value=currency.label(self.cfg.get("fx_to", "MYR")))
+        f = ("Microsoft YaHei UI", 11)
+        tk.Label(fx, text="💱 汇率换算", bg="#fbfbfc", fg="#222", font=("Microsoft YaHei UI", 10, "bold")).pack(
+            side="left", padx=(0, 10))
+        ent = tk.Entry(fx, textvariable=self.fx_amount, width=12, font=f, justify="right", relief="solid", bd=1)
+        ent.pack(side="left")
+        cb1 = ttk.Combobox(fx, textvariable=self.fx_from, values=labels, width=16, state="readonly")
+        cb1.pack(side="left", padx=(6, 4))
+        self._btn(fx, "⇄", self.fx_swap).pack(side="left", padx=4)
+        tk.Label(fx, text="=", bg="#fbfbfc", fg="#555", font=f).pack(side="left", padx=4)
+        self.fx_result = tk.Label(fx, text="…", bg="#fbfbfc", fg=ACCENT, font=("Microsoft YaHei UI", 13, "bold"))
+        self.fx_result.pack(side="left", padx=(2, 6))
+        cb2 = ttk.Combobox(fx, textvariable=self.fx_to, values=labels, width=16, state="readonly")
+        cb2.pack(side="left", padx=4)
+        self._btn(fx, "复制结果", self.fx_copy).pack(side="left", padx=6)
+        self.fx_info = tk.Label(fx, text="正在获取汇率…", bg="#fbfbfc", fg="#888")
+        self.fx_info.pack(side="left", padx=10)
+        self._btn(fx, "↻ 刷新汇率", lambda: self.fx_refresh(force=True)).pack(side="right")
+        self.fx_amount.trace_add("write", lambda *a: self.fx_update())
+        cb1.bind("<<ComboboxSelected>>", lambda e: self.fx_update(save=True))
+        cb2.bind("<<ComboboxSelected>>", lambda e: self.fx_update(save=True))
+        self._fx_load_cache()
+        self._fx_tick()
+
+    @staticmethod
+    def _code(lbl):
+        return lbl.split()[0]
+
+    def _fx_cache_path(self):
+        return os.path.join(config.data_dir(), "rates.json")
+
+    def _fx_load_cache(self):
+        try:
+            import json
+            d = json.load(open(self._fx_cache_path(), encoding="utf-8"))
+            self.fx_rates, self.fx_date, self.fx_time = d["rates"], d.get("date", ""), d.get("time", 0)
+            self.fx_update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def fx_refresh(self, force=False):
+        """后台获取最新汇率。"""
+        def job():
+            try:
+                rates, date = currency.fetch_rates()
+                self.q.put(("fx", (rates, date, None)))
+            except Exception as ex:  # noqa: BLE001
+                self.q.put(("fx", (None, "", str(ex))))
+        threading.Thread(target=job, daemon=True).start()
+        if force:
+            self.fx_info.config(text="正在刷新汇率…")
+
+    def _fx_tick(self):
+        """每 30 分钟自动刷新一次汇率。"""
+        self.fx_refresh()
+        self.after(currency.REFRESH_SECONDS * 1000, self._fx_tick)
+
+    def _fx_got(self, rates, date, err):
+        import json
+        import time as _t
+        if rates:
+            self.fx_rates, self.fx_date, self.fx_time = rates, date, _t.time()
+            try:
+                json.dump({"rates": rates, "date": date, "time": self.fx_time},
+                          open(self._fx_cache_path(), "w", encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                pass
+            self.fx_update()
+        elif self.fx_rates:
+            self.fx_update(note="（联网失败，暂用上次保存的汇率）")
+        else:
+            self.fx_result.config(text="—")
+            self.fx_info.config(text=f"获取汇率失败：{(err or '')[:60]}，联网后点「刷新汇率」")
+
+    def fx_update(self, save=False, note=""):
+        src, dst = self._code(self.fx_from.get()), self._code(self.fx_to.get())
+        if save:
+            self._save_cfg(fx_from=src, fx_to=dst)
+        if not self.fx_rates or src not in self.fx_rates or dst not in self.fx_rates:
+            return
+        raw = self.fx_amount.get().replace(",", "").replace("，", "").strip()
+        try:
+            amount = float(raw) if raw else 0.0
+            self.fx_result.config(text=currency.fmt(currency.convert(amount, src, dst, self.fx_rates), dst))
+        except ValueError:
+            self.fx_result.config(text="请输入数字")
+        one = currency.convert(1, src, dst, self.fx_rates)
+        self.fx_info.config(text=f"1 {src} = {currency.fmt(one, dst)} {dst}  ·  汇率日期 {self.fx_date}{note}")
+        if raw and raw != str(self.cfg.get("fx_amount")):
+            self.cfg["fx_amount"] = raw  # 金额随退出一起保存，不必每次按键写文件
+
+    def fx_swap(self):
+        a, b = self.fx_from.get(), self.fx_to.get()
+        self.fx_from.set(b)
+        self.fx_to.set(a)
+        self.fx_update(save=True)
+
+    def fx_copy(self):
+        text = self.fx_result.cget("text").replace(",", "")
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.set_status(f"已复制换算结果：{text}")
+
+    # ======================= 翻译方向 =======================
+    def direction(self):
+        return {v: k for k, v in translators.DIRECTIONS.items()}.get(self.dir_var.get(), "zh-en")
+
+    def on_direction(self, _e=None):
+        d = self.direction()
+        self._save_cfg(direction=d)
+        changed = 0
+        for it in self.items:  # 方向变了，之前的识别结果作废，重新识别
+            if it.blocks is not None or it.result is not None:
+                it.blocks, it.result, it.status, it.thumb = None, None, "new", None
+                changed += 1
+        self._set_headings()
+        self.refresh_grid()
+        self.fill_table()
+        self.redraw()
+        self.set_status(f"图片翻译方向：{translators.DIRECTIONS[d]}" +
+                        (f"，{changed} 张图需要重新翻译，点「全部翻译」" if changed else ""))
+        if self.cfg.get("engine") == "offline":
+            threading.Thread(target=lambda: offline.warmup(d), daemon=True).start()
+
+    def _set_headings(self):
+        zh_en = self.direction() == "zh-en"
+        self.table.heading("zh", text="中文（原文）" if zh_en else "英文（原文）")
+        self.table.heading("en", text="英文（译文）" if zh_en else "中文（译文）")
+        self.table_title.config(text="识别到的中文" if zh_en else "识别到的英文")
 
     def _wheel(self, e):
         try:
@@ -262,7 +449,7 @@ class YiTu(BaseTk):
             ocr_dummy.save(p)
             ocr(p)
             if self.cfg.get("engine") == "offline":
-                offline.warmup()
+                offline.warmup(self.cfg.get("direction", "zh-en"))
             self.q.put(("msg", "就绪：按 Ctrl+V 粘贴图片，或拖入 / 添加图片；双击图片可放大查看"))
         except Exception as ex:  # noqa: BLE001
             self.q.put(("msg", f"识别模型加载失败：{ex}"))
@@ -383,13 +570,15 @@ class YiTu(BaseTk):
             self.table.insert("", "end", iid=str(i),
                               values=("✔" if b["use"] else "", b["text"], b["en"], ALIGN_LABEL[b["align"]]))
         if it.status == "nozh":
-            self.detail_msg.config(text="这张图没有识别到中文，保存时会原样保存。", fg="#3498db")
+            what = "英文" if getattr(it, "direction", "zh-en") == "en-zh" else "中文"
+            self.detail_msg.config(text=f"这张图没有识别到需要翻译的{what}，保存时会原样保存。", fg="#3498db")
         elif it.status == "error":
             self.detail_msg.config(text=it.error, fg="#e74c3c")
         elif it.blocks is None:
             self.detail_msg.config(text="还没翻译，点「全部翻译」或「重新翻译这张」。", fg="#888")
         elif getattr(it, "engine", ""):
-            self.detail_msg.config(text=f"本张使用的翻译引擎：{it.engine}", fg="#888")
+            self.detail_msg.config(text=f"本张翻译方式：{it.engine}",
+                                   fg="#e67e22" if "失败" in it.engine else "#888")
 
     def on_table_dclick(self, e):
         row, col = self.table.identify_row(e.y), self.table.identify_column(e.x)
@@ -472,15 +661,17 @@ class YiTu(BaseTk):
         try:
             it.status = "busy"
             self.q.put(("card", idx))
-            if it.blocks is None or force:
-                it.blocks = ocr(it.path)
+            direction = self.direction()
+            if it.blocks is None or force or getattr(it, "direction", direction) != direction:
+                it.blocks = ocr(it.path, direction)
+                it.direction = direction
                 it.result = None
             if not it.blocks:
                 it.status = "nozh"
             else:
                 todo = [b for b in it.blocks if not b["en"]]
                 if todo:
-                    out, used = translators.translate([b["text"] for b in todo], self.cfg)
+                    out, used = translators.translate([b["text"] for b in todo], self.cfg, direction)
                     it.engine = used
                     for b, en in zip(todo, out):
                         b["en"] = en
@@ -495,8 +686,9 @@ class YiTu(BaseTk):
         for b in blocks:
             if b.get("align") == "auto":
                 b.pop("align")
+        lang = "zh" if getattr(it, "direction", "zh-en") == "en-zh" else "en"
         return rt.render({"image": it.path, "blocks": blocks}, None,
-                         width_scale=float(self.cfg.get("width_scale", 1.35)), auto_group=True)
+                         width_scale=float(self.cfg.get("width_scale", 1.35)), auto_group=True, lang=lang)
 
     def translate_all(self):
         if self.busy:
@@ -559,7 +751,8 @@ class YiTu(BaseTk):
 
     def _file_name(self, idx, it):
         safe = re.sub(r'[\\/:*?"<>|]', "_", it.name)
-        return f"{idx + 1:02d}_{safe}_EN.jpg"
+        suffix = "ZH" if getattr(it, "direction", "zh-en") == "en-zh" else "EN"
+        return f"{idx + 1:02d}_{safe}_{suffix}.jpg"
 
     def save_current(self):
         if self.cur is None:
@@ -651,6 +844,8 @@ class YiTu(BaseTk):
                     self.set_status(text)
                 elif kind == "msg":
                     self.set_status(val)
+                elif kind == "fx":
+                    self._fx_got(*val)
                 elif kind == "done":
                     self.busy = False
         except queue.Empty:

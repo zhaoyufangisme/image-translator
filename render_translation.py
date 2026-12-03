@@ -19,6 +19,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 FONT_REGULAR = r"C:\Windows\Fonts\arial.ttf"
 FONT_BOLD = r"C:\Windows\Fonts\arialbd.ttf"
+# 写中文（英译中）用微软雅黑
+FONTS = {"en": (FONT_REGULAR, FONT_BOLD),
+         "zh": (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\msyhbd.ttc")}
 MARGIN = 12
 
 
@@ -56,13 +59,18 @@ def build_mask(img, box, bg, thr, pad=4):
     return mask
 
 
-def fit_font(text, max_w, max_h, bold):
-    path = FONT_BOLD if bold else FONT_REGULAR
-    size = int(max_h * 1.3)
+def font_path(bold, lang="en"):
+    return FONTS.get(lang, FONTS["en"])[1 if bold else 0]
+
+
+def fit_font(text, max_w, max_h, bold, lang="en"):
+    path = font_path(bold, lang)
+    # 英文小写字母比中文矮，同样框高要给大一点的字号；中文字本身撑满框
+    size = int(max_h * (1.3 if lang == "en" else 1.15))
     while size > 8:
         font = ImageFont.truetype(path, size)
         l, t, r, b = font.getbbox(text)
-        if r - l <= max_w and b - t <= max_h * 1.12:
+        if r - l <= max_w and b - t <= max_h * (1.12 if lang == "en" else 1.02):
             return font
         size -= 1
     return ImageFont.truetype(path, 8)
@@ -135,7 +143,10 @@ def resolve_layout(b, W, width_scale=1.35):
     cl, cr = b.get("_container", (0, W - 1))
     align = b.get("align", "auto")
     if align == "auto":
-        align = "center" if abs(cx - W / 2) < W * 0.05 else "left"
+        if b.get("_left_col"):   # 和别的行左边对齐（同一列排版）→ 保持左对齐
+            align = "left"
+        else:
+            align = "center" if abs(cx - W / 2) < W * 0.05 else "left"
     if align == "center":
         room = min(cx - max(cl, MARGIN), min(cr, W - MARGIN) - cx) - MARGIN / 2
         if "max_w" in b:
@@ -198,8 +209,9 @@ def main(json_path, out_path):
     render(data, out_path)
 
 
-def render(data, out_path, width_scale=1.35, auto_group=False):
-    """data = {"image": 原图路径, "blocks": [...]}；把结果存到 out_path，并返回 PIL 图片。"""
+def render(data, out_path, width_scale=1.35, auto_group=False, lang="en"):
+    """data = {"image": 原图路径, "blocks": [...]}；把结果存到 out_path，并返回 PIL 图片。
+    block["en"] 是要写上去的译文（字段名沿用 en；英译中时里面是中文）；lang = 译文语言 en / zh。"""
     img = read_image(data["image"])
     H, W = img.shape[:2]
     if auto_group:
@@ -216,12 +228,16 @@ def render(data, out_path, width_scale=1.35, auto_group=False):
 
     blocks = merge_row_neighbors([b for b in todo if b.get("en")])
     mark_neighbors(blocks)
+    for b in blocks:  # 左边缘和其他块对齐（±1.5% 图宽）的，视为左对齐的一列
+        b["_left_col"] = any(o is not b and abs(o["box"][0] - b["box"][0]) < W * 0.015
+                             and abs((o["box"][0] + o["box"][2]) - (b["box"][0] + b["box"][2])) > W * 0.03
+                             for o in blocks)
     for b in blocks:
         x1, y1, x2, y2 = b["box"]
         bh = y2 - y1
         b["_align"], max_w = resolve_layout(b, W, width_scale)
         b["_bold"] = b.get("bold", bh >= 36)
-        b["_font"] = fit_font(b["en"], max_w, bh, b["_bold"])
+        b["_font"] = fit_font(b["en"], max_w, bh, b["_bold"], lang)
     groups = {}
     for b in blocks:
         if "group" in b:
@@ -229,7 +245,7 @@ def render(data, out_path, width_scale=1.35, auto_group=False):
     for members in groups.values():
         size = min(m["_font"].size for m in members)
         for m in members:
-            m["_font"] = ImageFont.truetype(FONT_BOLD if m["_bold"] else FONT_REGULAR, size)
+            m["_font"] = ImageFont.truetype(font_path(m["_bold"], lang), size)
 
     pil = Image.fromarray(cv2.cvtColor(clean, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(pil)

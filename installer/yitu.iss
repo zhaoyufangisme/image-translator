@@ -2,7 +2,7 @@
 ; 安装到当前用户目录，无需管理员权限；创建桌面图标和开始菜单。
 
 #define AppName "译图"
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.0"
 #define AppExe "YiTu.exe"
 
 [Setup]

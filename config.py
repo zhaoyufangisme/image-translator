@@ -8,7 +8,11 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 _LEGACY = os.path.join(os.path.expanduser("~"), ".image-translator", "config.json")
 
 DEFAULTS = {
-    "engine": "mymemory",       # mymemory / google / baidu
+    "engine": "google",         # offline（本机Python离线）/ google / mymemory / baidu
+    "direction": "zh-en",       # zh-en 中→英 / en-zh 英→中
+    "fx_from": "CNY",           # 汇率换算：上次选的币种（不改就一直用这个）
+    "fx_to": "MYR",
+    "fx_amount": "100",
     "baidu_appid": "",
     "baidu_secret": "",
     "proxy": "",                # 谷歌翻译代理，例如 http://127.0.0.1:10809

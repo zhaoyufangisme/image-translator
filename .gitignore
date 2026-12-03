@@ -15,6 +15,12 @@ src/
 *.webp
 *.ocr.json
 uploaded.json
+!assets/*.png
+!docs/**/*.png
+
+# 打包产物
+*.spec
+installer/*.exe
 
 # Python
 __pycache__/
@@ -22,3 +28,5 @@ __pycache__/
 .venv/
 build/
 dist/
+
+build.log

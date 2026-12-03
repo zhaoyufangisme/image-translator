@@ -45,8 +45,8 @@ def build_mask(img, box, bg, thr, pad=4):
     x2, y2 = min(w, x2 + pad), min(h, y2 + pad)
     region = img[y1:y2, x1:x2].astype(np.int32)
     dist = np.linalg.norm(region - bg, axis=2)
-    m = (dist >= thr * (0.35 if big else 0.6)).astype(np.uint8) * 255
-    m = cv2.dilate(m, np.ones((5, 5), np.uint8), iterations=3 if big else 2)
+    m = (dist >= thr * (0.25 if big else 0.6)).astype(np.uint8) * 255
+    m = cv2.dilate(m, np.ones((5, 5), np.uint8), iterations=4 if big else 2)
     mask = np.zeros((h, w), np.uint8)
     mask[y1:y2, x1:x2] = m
     return mask
@@ -72,34 +72,121 @@ def read_image(path):
 
 def auto_groups(blocks, tol=0.18):
     """没有手动指定 group 时，按字高相近（±18%）自动分组，让同级标题/说明字号一致。"""
-    todo = sorted([b for b in blocks if b.get("en") and "group" not in b],
-                  key=lambda b: b["box"][3] - b["box"][1])
-    gid, last_h = 0, None
-    for b in todo:
-        h = b["box"][3] - b["box"][1]
-        if last_h is None or h > last_h * (1 + tol):
-            gid += 1
-            last_h = h
-        b["group"] = f"auto{gid}"
+    # 只把「字高相近 且 位置相邻（上下间距 < 3 倍字高）」的块归为一组，
+    # 避免顶部标题和底部说明因为字高接近被强行统一成最小字号
+    todo = [b for b in blocks if b.get("en") and "group" not in b]
+    parent = list(range(len(todo)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(todo):
+        ha = a["box"][3] - a["box"][1]
+        for j in range(i + 1, len(todo)):
+            c = todo[j]
+            hc = c["box"][3] - c["box"][1]
+            if max(ha, hc) > min(ha, hc) * (1 + tol):
+                continue
+            gap = max(a["box"][1], c["box"][1]) - min(a["box"][3], c["box"][3])
+            if gap < 3 * max(ha, hc):
+                parent[find(i)] = find(j)
+    for i, b in enumerate(todo):
+        b["group"] = f"auto{find(i)}"
+
+
+def find_container(img, box, pad=6):
+    """从文字框左右两侧沿 上/中/下 三行向外扫描，遇到明显的颜色变化（色条边缘、商品、
+    别的文字）就停，得到文字可以占用的左右范围 (left, right)。渐变背景用滑动参考色容忍。"""
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = box
+    rows = sorted({min(h - 1, max(0, y)) for y in (y1 + 2, (y1 + y2) // 2, y2 - 2)})
+    left, right = 0, w - 1
+    for y in rows:
+        line = img[y].astype(np.float32)
+        for direction, start, stop in ((-1, x1 - pad, -1), (1, x2 + pad, w)):
+            if not (0 <= start < w):
+                continue
+            ref = line[start].copy()
+            x = start
+            while x != stop:
+                if np.linalg.norm(line[x] - ref) > 30:
+                    break
+                ref = ref * 0.9 + line[x] * 0.1
+                x += direction
+            edge = x - direction
+            if direction < 0:
+                left = max(left, edge)
+            else:
+                right = min(right, edge)
+    return left, right
 
 
 def resolve_layout(b, W, width_scale=1.35):
     x1, y1, x2, y2 = b["box"]
     bw = x2 - x1
     cx = (x1 + x2) / 2
+    cl, cr = b.get("_container", (0, W - 1))
     align = b.get("align", "auto")
     if align == "auto":
         align = "center" if abs(cx - W / 2) < W * 0.05 else "left"
     if align == "center":
-        half_room = min(cx - MARGIN, W - MARGIN - cx)
-        max_w = min(b.get("max_w", bw * 1.6), half_room * 2)
+        room = min(cx - max(cl, MARGIN), min(cr, W - MARGIN) - cx) - MARGIN / 2
+        if "max_w" in b:
+            max_w = min(b["max_w"], 2 * (min(cx, W - cx) - MARGIN))
+        else:
+            max_w = max(bw, 2 * room)
     else:
         if "max_right" in b:
             max_w = b["max_right"] - x1
+        elif "max_w" in b:
+            max_w = b["max_w"]
         else:
-            max_w = b.get("max_w", bw * width_scale)
+            # 一直延伸到右侧遇到障碍为止，但不小于原中文宽度 × 倍数和原宽度中较小者
+            max_w = max(min(cr, W - MARGIN) - MARGIN / 2 - x1, bw * min(width_scale, 1.0))
         max_w = min(max_w, W - MARGIN - x1)
+        # 同一行右侧还有别的文字：最多写到它前面（框重叠时取两者中点）
+        if "_next_x" in b:
+            nx = b["_next_x"]
+            limit = nx - MARGIN / 2 if nx > x2 else (x2 + nx) / 2
+            max_w = min(max_w, max(limit - x1, 20))
     return align, max_w
+
+
+def merge_row_neighbors(blocks):
+    """同一行、几乎挨在一起（间距 < 半个字高，或 OCR 框重叠）的块合并成一行来写，
+    英文变长后不会互相压住。只影响写字，抹除仍按原始框。"""
+    out = []
+    for b in sorted(blocks, key=lambda b: (b["box"][1], b["box"][0])):
+        x1, y1, x2, y2 = b["box"]
+        h = y2 - y1
+        prev = out[-1] if out else None
+        if (prev is not None and not b.get("max_w") and not prev.get("max_w")
+                and min(y2, prev["box"][3]) - max(y1, prev["box"][1]) > 0.5 * h
+                and x1 - prev["box"][2] < 0.5 * h and x1 > prev["box"][0]):
+            px1, py1, px2, py2 = prev["box"]
+            merged = dict(prev)
+            merged["box"] = [px1, min(py1, y1), max(px2, x2), max(py2, y2)]
+            merged["en"] = prev["en"] + "   " + b["en"]
+            merged["align"] = "center"
+            merged["_merged"] = True
+            out[-1] = merged
+        else:
+            out.append(b)
+    return out
+
+
+def mark_neighbors(blocks):
+    """记录每个块同一行右侧最近的文字块起点 _next_x。"""
+    for a in blocks:
+        ax1, ay1, ax2, ay2 = a["box"]
+        cand = [c["box"][0] for c in blocks if c is not a
+                and c["box"][0] > ax1 + (ax2 - ax1) / 2
+                and min(ay2, c["box"][3]) - max(ay1, c["box"][1]) > 0.5 * (ay2 - ay1)]
+        if cand:
+            a["_next_x"] = min(cand)
 
 
 def main(json_path, out_path):
@@ -119,10 +206,12 @@ def render(data, out_path, width_scale=1.35, auto_group=False):
     for b in todo:
         bg, fg, thr = estimate_colors(img, b["box"])
         b["_fg"] = tuple(int(c) for c in fg[::-1])
+        b["_container"] = find_container(img, b["box"])
         full_mask |= build_mask(img, b["box"], bg, thr)
     clean = cv2.inpaint(img, full_mask, 7, cv2.INPAINT_TELEA)
 
-    blocks = [b for b in todo if b.get("en")]
+    blocks = merge_row_neighbors([b for b in todo if b.get("en")])
+    mark_neighbors(blocks)
     for b in blocks:
         x1, y1, x2, y2 = b["box"]
         bh = y2 - y1

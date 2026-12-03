@@ -1,28 +1,31 @@
-"""本机配置：保存在 %USERPROFILE%\\.image-translator\\config.json，项目文件夹里没有任何 Key。"""
+"""本机配置：保存在 %APPDATA%\\译图\\config.json，项目和安装目录里都没有任何 Key。"""
 import json
 import os
 
-CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".image-translator")
+_base = os.environ.get("APPDATA") or os.path.expanduser("~")
+CONFIG_DIR = os.path.join(_base, "译图")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+_LEGACY = os.path.join(os.path.expanduser("~"), ".image-translator", "config.json")
 
 DEFAULTS = {
-    "engine": "baidu",          # baidu / google
+    "engine": "mymemory",       # mymemory / google / baidu
     "baidu_appid": "",
     "baidu_secret": "",
-    "proxy": "",                # 谷歌翻译用，例如 http://127.0.0.1:10809（v2rayN 默认 HTTP 端口）
-    "output_dir": "",           # 为空 = 原图所在文件夹下的 translated 子文件夹
+    "proxy": "",                # 谷歌翻译代理，例如 http://127.0.0.1:10809
+    "save_dir": "",             # 上次「全部保存」的位置
     "width_scale": 1.35,        # 左对齐英文最多可比原中文宽多少倍
-    "imgbb_key": "",            # 可选：上传图床用
+    "imgbb_key": "",            # 可选：scripts/upload_images.py 上传图床用
 }
 
 
 def load():
     cfg = dict(DEFAULTS)
-    if os.path.exists(CONFIG_PATH):
-        try:
-            cfg.update(json.load(open(CONFIG_PATH, encoding="utf-8")))
-        except Exception:  # noqa: BLE001
-            pass
+    for p in (_LEGACY, CONFIG_PATH):
+        if os.path.exists(p):
+            try:
+                cfg.update(json.load(open(p, encoding="utf-8")))
+            except Exception:  # noqa: BLE001
+                pass
     return cfg
 
 
@@ -30,3 +33,11 @@ def save(cfg):
     os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+def data_dir(*sub):
+    """可写的数据目录（粘贴的图片等），位于 %LOCALAPPDATA%\\译图。"""
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    d = os.path.join(base, "译图", *sub)
+    os.makedirs(d, exist_ok=True)
+    return d

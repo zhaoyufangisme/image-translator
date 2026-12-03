@@ -41,29 +41,34 @@ def baidu(texts, appid, secret, src="zh", dst="en", timeout=20):
     return out
 
 
+def _parallel(fn, texts, workers=6):
+    """逐行接口并发请求，保持顺序。"""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(workers, max(1, len(texts)))) as ex:
+        return list(ex.map(fn, texts))
+
+
 def mymemory(texts, src="zh-CN", dst="en", timeout=20, proxy=None):
-    out = []
-    for t in texts:
+    def one(t):
         r = requests.get("https://api.mymemory.translated.net/get",
                          params={"q": t, "langpair": f"{src}|{dst}"},
                          headers=UA, timeout=timeout, proxies=_proxies(proxy))
         j = r.json() if r.ok else {}
         if j.get("responseStatus") not in (200, "200"):
             raise TranslateError(f"MyMemory 出错: {j.get('responseDetails') or r.status_code}")
-        out.append(j["responseData"]["translatedText"])
-    return out
+        return j["responseData"]["translatedText"]
+    return _parallel(one, texts)
 
 
 def google(texts, src="zh-CN", dst="en", timeout=20, proxy=None):
-    out = []
-    for t in texts:
+    def one(t):
         r = requests.get("https://translate.googleapis.com/translate_a/single",
                          params={"client": "gtx", "sl": src, "tl": dst, "dt": "t", "q": t},
                          headers=UA, timeout=timeout, proxies=_proxies(proxy))
         if not r.ok:
             raise TranslateError(f"谷歌翻译出错 HTTP {r.status_code}")
-        out.append("".join(seg[0] for seg in r.json()[0] if seg and seg[0]))
-    return out
+        return "".join(seg[0] for seg in r.json()[0] if seg and seg[0])
+    return _parallel(one, texts)
 
 
 ENGINES = {"baidu": "百度", "mymemory": "MyMemory", "google": "谷歌"}

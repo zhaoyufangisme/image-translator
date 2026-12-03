@@ -1,43 +1,57 @@
-# image-translator 图片翻译工具
+<p align="center"><img src="assets/icon_128.png" width="96" alt="译图"></p>
 
-把商品图片里的**中文**识别出来，机器翻译成**英文**，抹掉原中文后在**原位置**写上英文，适合跨境电商（TikTok Shop、Shopee 等）上架前处理 1688 / 淘宝货源图。
+<h1 align="center">译图</h1>
 
-全部在本机运行：文字识别用 RapidOCR，抹字修补用 OpenCV，不消耗任何平台的图片处理额度。
+<p align="center">把商品图片里的<b>中文</b>识别出来，翻译成<b>英文</b>，抹掉原文后在<b>原位置</b>写上英文。<br>
+适合跨境电商（TikTok Shop、Shopee 等）上架前处理 1688 / 淘宝货源图。</p>
 
-## 功能
+## 下载安装（Windows 10 / 11）
 
-- 批量添加图片或整个文件夹
-- 自动识别中文 + 机器翻译（百度翻译 / MyMemory / 谷歌，首选失败自动换下一个）
-- 原图 / 译图一键切换对比，蓝框标出识别到的文字
-- 表格里双击即可修改英文、关闭某处不翻译、切换左对齐 / 居中
-- 同级标题、说明自动统一字号
-- 一键「全部自动处理并保存」，没有中文的图自动跳过
+到 [Releases](https://github.com/zhaoyufangisme/image-translator/releases) 下载 **`译图_安装包_x.y.z.exe`**，双击安装即可：
 
-## 安装与使用（Windows）
+- 不需要管理员权限，不需要装 Python
+- 安装后桌面和开始菜单会出现「译图」图标
+- 卸载：开始菜单 →「卸载 译图」，或 Windows 设置 → 应用
 
-1. 安装 [Python 3.10+](https://www.python.org/downloads/)（安装时勾选 *Add Python to PATH*）
-2. 下载本项目：点 GitHub 页面上的 **Code → Download ZIP**，解压到任意位置（例如桌面）
-3. 双击 **`启动图片翻译.bat`**。第一次运行会自动安装依赖，之后直接打开界面
+## 怎么用
 
-使用：添加图片 → 选中一张点「识别并翻译当前图」检查效果 → 满意后点「全部自动处理并保存」。
-译图默认保存在原图所在文件夹的 `translated` 子文件夹里。
+1. **放图片进来**（可以一次放很多张）
+   - `Ctrl+V` 粘贴：截图、网页上「复制图片」、文件夹里选中图片后 `Ctrl+C` 都行
+   - 直接把图片 / 文件夹**拖进**窗口
+   - 点「添加图片」多选
+2. 点 **▶ 全部翻译**：所有图片一起识别、翻译（一款产品 9 张图大约十几秒）
+3. 点左边缩略图逐张检查；右侧表格**双击英文可修改**，双击 ✔ 可关闭某处不翻译，双击「对齐」可切换左对齐 / 居中
+4. 点 **💾 全部保存**（`Ctrl+S`）：选一个位置，所有图片按顺序保存到新建的「译图_日期时间」文件夹里（没有中文的图原样保存，保证一整套不缺图）
+   - 也可以只「保存这张」，或「复制译图」后直接粘贴到网页后台
 
 ## 翻译引擎
 
 | 引擎 | 是否要 Key | 说明 |
 | --- | --- | --- |
-| 百度翻译（推荐） | 要 | 国内最稳定，[百度翻译开放平台](https://fanyi-api.baidu.com/) 注册「通用文本翻译」，每月有免费额度 |
-| MyMemory | 不要 | 免费，每天有额度上限 |
-| 谷歌 | 不要 | 国内常被限流，可在「设置」里填代理 |
+| MyMemory（默认） | 不要 | 免费，每天有额度上限 |
+| 谷歌 | 不要 | 国内有时被限流，可在「设置」填代理；失败会自动换其他引擎 |
+| 百度翻译 | 要 | 最稳定，[百度翻译开放平台](https://fanyi-api.baidu.com/) 注册「通用文本翻译」后在「设置」里填 APP ID / 密钥 |
 
-百度的 APP ID / 密钥在软件「设置」里填写，只保存在本机 `%USERPROFILE%\.image-translator\config.json`，**不会**写进项目文件夹，也不会被上传。
+所有设置只保存在本机 `%APPDATA%\译图\config.json`，不会上传。
 
-## 命令行脚本（scripts/）
+## 原理
 
-批量流程用的辅助脚本：`ocr_detect.py`（识别）、`batch_detect.py`（从商品详情 JSON 批量下载并识别）、`batch_render.py`（按译文表批量渲染）、`contact_sheet.py`（拼缩略图总览）、`upload_images.py`（上传到 imgbb 图床，Key 同样只读本机配置）。
+- 文字识别：[RapidOCR](https://github.com/RapidAI/RapidOCR)（PaddleOCR PP-OCRv3 模型，本地离线运行）
+- 抹字修补：OpenCV inpaint
+- 写英文：按原文字的位置、颜色、行高自动排版，同级标题统一字号
+
+## 从源码运行 / 打包
+
+```powershell
+pip install -r requirements.txt
+python yitu.py                                        # 直接运行
+powershell -ExecutionPolicy Bypass -File build.ps1    # 打包成 dist\YiTu\ 和 dist\译图_安装包_x.y.z.exe（需要 Inno Setup 6）
+```
+
+`scripts/` 里是批量处理的命令行辅助脚本（识别、按译文表渲染、拼缩略图总览、上传图床）。
 
 ## 局限
 
 - 文字压在复杂图案上、或花体艺术字时，修补效果会差一些
 - 英文统一用 Arial 字体，不还原原图的设计字体
-- 机器翻译偶尔不够地道，建议上架前在表格里过一遍
+- 机器翻译偶尔不够地道，建议保存前在表格里过一遍

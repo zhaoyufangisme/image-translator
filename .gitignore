@@ -30,3 +30,6 @@ build/
 dist/
 
 build.log
+
+# 离线翻译模型（build.ps1 自动下载）
+models/

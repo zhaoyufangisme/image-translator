@@ -6,11 +6,24 @@ Set-Location $PSScriptRoot
 python -m pip install --quiet -r requirements.txt pyinstaller
 python assets\make_icon.py
 
+# 本地离线翻译模型（opus-mt-zh-en 的 CTranslate2 版本，约 150MB，不放进 git，打包前自动下载）
+$model = "models\opus-mt-zh-en"
+if (-not (Test-Path "$model\model.bin")) {
+  New-Item -ItemType Directory -Force $model | Out-Null
+  $ProgressPreference = "SilentlyContinue"
+  foreach ($f in "config.json", "model.bin", "shared_vocabulary.json", "source.spm", "target.spm") {
+    Invoke-WebRequest "https://huggingface.co/gaudi/opus-mt-zh-en-ctranslate2/resolve/main/$f" -OutFile "$model\$f" -UseBasicParsing
+  }
+}
+
 python -m PyInstaller --noconfirm --clean --windowed --name YiTu `
   --icon assets\icon.ico `
   --add-data "assets;assets" `
+  --add-data "models;models" `
   --collect-all rapidocr_onnxruntime `
   --collect-all tkinterdnd2 `
+  --collect-all ctranslate2 `
+  --collect-all sentencepiece `
   --exclude-module matplotlib --exclude-module pandas --exclude-module scipy `
   yitu.py
 

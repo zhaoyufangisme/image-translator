@@ -1,7 +1,8 @@
 """机器翻译引擎：
-  baidu    百度翻译开放平台（需 APP ID + 密钥，国内最稳，推荐）
-  mymemory MyMemory 免费接口（无需 Key，每天有免费额度）
-  google   谷歌网页版免费接口（无需 Key，国内常被限流，可配代理）
+  offline  本地离线（本机 CPU 运行模型，不联网、不耗流量、无额度限制）
+  google   谷歌网页版免费接口（无需 Key，质量最好；请求太频繁可能被临时限流）
+  mymemory MyMemory 免费接口（无需 Key，每天约 5000 字免费额度）
+  baidu    百度翻译开放平台（需 APP ID + 密钥）
 
 Key 只保存在本机用户目录的配置文件里（见 config.py），不会写进项目文件夹。
 """
@@ -71,28 +72,38 @@ def google(texts, src="zh-CN", dst="en", timeout=20, proxy=None):
     return _parallel(one, texts)
 
 
-ENGINES = {"baidu": "百度", "mymemory": "MyMemory", "google": "谷歌"}
+ENGINES = {"google": "谷歌（联网）", "offline": "本地离线（免流量）", "mymemory": "MyMemory（联网）",
+           "baidu": "百度（联网，需Key）"}
+ONLINE = ["google", "mymemory", "baidu"]
 
 
 def translate(texts, cfg):
-    """按配置选择引擎；首选失败自动依次换其他引擎（没填 Key 的百度会跳过）。
+    """按配置选择引擎。
+    · 选「本地离线」：只用本机模型，完全不联网。
+    · 选联网引擎：先用它，失败（没网/限流/额度用完）自动换其他联网引擎，最后兜底用本地离线。
     返回 (译文列表, 实际使用的引擎名)。"""
+    import offline
     if not texts:
         return [], ""
-    first = cfg.get("engine", "baidu")
-    engines = [first] + [e for e in ENGINES if e != first]
+    first = cfg.get("engine", "google")
+    if first not in ENGINES:
+        first = "google"
+    if first == "offline":
+        return offline.translate(texts), ENGINES["offline"]
+    engines = [first] + [e for e in ONLINE if e != first] + ["offline"]
     proxy = cfg.get("proxy") or None
     errors = []
     for e in engines:
         try:
             if e == "baidu":
                 if not cfg.get("baidu_appid"):
-                    errors.append("百度: 未设置 Key")
                     continue
-                return baidu(texts, cfg["baidu_appid"], cfg.get("baidu_secret", "")), "百度"
+                return baidu(texts, cfg["baidu_appid"], cfg.get("baidu_secret", ""), timeout=8), ENGINES[e]
             if e == "mymemory":
-                return mymemory(texts, proxy=proxy), "MyMemory"
-            return google(texts, proxy=proxy), "谷歌"
+                return mymemory(texts, proxy=proxy, timeout=8), ENGINES[e]
+            if e == "google":
+                return google(texts, proxy=proxy, timeout=8), ENGINES[e]
+            return offline.translate(texts), ENGINES[e]
         except Exception as ex:  # noqa: BLE001
             errors.append(f"{ENGINES[e]}: {ex}")
     raise TranslateError("；".join(errors))

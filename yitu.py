@@ -21,7 +21,9 @@ sys.path.insert(0, HERE)
 import clipboard_win  # noqa: E402
 import config  # noqa: E402
 import render_translation as rt  # noqa: E402
+import offline  # noqa: E402
 import translators  # noqa: E402
+from zoomview import ZoomView  # noqa: E402
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -30,7 +32,7 @@ except Exception:  # noqa: BLE001
     DND_FILES, BaseTk = None, tk.Tk
 
 APP = "译图"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 CJK = re.compile(r"[一-鿿]")
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
 ALIGN_LABEL = {"auto": "自动", "left": "左对齐", "center": "居中"}
@@ -97,6 +99,7 @@ class YiTu(BaseTk):
         self.items = []
         self.cur = None
         self.paste_count = 0
+        self._cards = []
         self.show_result = tk.BooleanVar(value=True)
         self.q = queue.Queue()
         self.busy = False
@@ -148,11 +151,20 @@ class YiTu(BaseTk):
         self._btn(bar, "▶ 全部翻译", self.translate_all, primary=True).pack(side="left", padx=3)
         self._btn(bar, "💾 全部保存", self.save_all, primary=True).pack(side="left", padx=3)
         self._btn(bar, "⚙ 设置", self.settings).pack(side="right", padx=3)
-        self.engine_var = tk.StringVar(value=self.cfg.get("engine", "mymemory"))
-        eng = ttk.Combobox(bar, textvariable=self.engine_var, values=list(translators.ENGINES),
-                           width=10, state="readonly")
+        engines = translators.ENGINES
+        cur_eng = self.cfg.get("engine", "google")
+        self.engine_var = tk.StringVar(value=engines.get(cur_eng, engines["google"]))
+        eng = ttk.Combobox(bar, textvariable=self.engine_var, values=list(engines.values()),
+                           width=18, state="readonly")
         eng.pack(side="right", padx=4)
-        eng.bind("<<ComboboxSelected>>", lambda e: self._save_cfg(engine=self.engine_var.get()))
+
+        def on_engine(_e=None):
+            key = {v: k for k, v in engines.items()}[self.engine_var.get()]
+            self._save_cfg(engine=key)
+            self.set_status("已切换到本地离线翻译：不联网、不耗流量、没有额度限制（质量比谷歌略差，可在右侧修改译文）"
+                            if key == "offline" else
+                            f"已切换到 {self.engine_var.get()}：联网翻译，失败或没网时会自动改用本地离线翻译")
+        eng.bind("<<ComboboxSelected>>", on_engine)
         tk.Label(bar, text="翻译引擎", bg="white", fg="#666").pack(side="right")
 
         foot = tk.Frame(self, bg="white", padx=10, pady=5)
@@ -189,9 +201,13 @@ class YiTu(BaseTk):
                            font=("Microsoft YaHei UI", 10), cursor="hand2").pack(side="left", padx=2)
         self.info = tk.Label(top, text="", bg="white", fg="#666")
         self.info.pack(side="left", padx=12)
-        self.preview = tk.Canvas(mid, bg="#e9ebef", highlightthickness=0)
+        self._btn(top, "🔍 大图查看", self.open_viewer).pack(side="right", padx=2)
+        self._btn(top, "适应窗口", lambda: self.preview.fit()).pack(side="right", padx=2)
+        self._btn(top, "－", lambda: self.preview.zoom_by(1 / 1.25)).pack(side="right", padx=2)
+        self._btn(top, "＋", lambda: self.preview.zoom_by(1.25)).pack(side="right", padx=2)
+        self.preview = ZoomView(mid, on_double=self.open_viewer)
         self.preview.pack(fill="both", expand=True)
-        self.preview.bind("<Configure>", lambda e: self.redraw())
+        self._shown = None
         act = tk.Frame(mid, bg="white", padx=8, pady=8)
         act.pack(fill="x")
         self._btn(act, "💾 保存这张", self.save_current, primary=True).pack(side="left", padx=3)
@@ -225,8 +241,14 @@ class YiTu(BaseTk):
         self.refresh_grid()
 
     def _wheel(self, e):
-        w = self.winfo_containing(e.x_root, e.y_root)
+        try:
+            w = self.winfo_containing(e.x_root, e.y_root)
+        except (KeyError, tk.TclError):
+            return
         while w is not None:
+            if isinstance(w, ZoomView):
+                w.on_wheel(e)
+                return
             if w is self.grid_canvas:
                 self.grid_canvas.yview_scroll(int(-e.delta / 120), "units")
                 return
@@ -239,7 +261,9 @@ class YiTu(BaseTk):
             p = os.path.join(config.data_dir("tmp"), "warmup.png")
             ocr_dummy.save(p)
             ocr(p)
-            self.q.put(("msg", "就绪：按 Ctrl+V 粘贴图片，或拖入 / 添加图片"))
+            if self.cfg.get("engine") == "offline":
+                offline.warmup()
+            self.q.put(("msg", "就绪：按 Ctrl+V 粘贴图片，或拖入 / 添加图片；双击图片可放大查看"))
         except Exception as ex:  # noqa: BLE001
             self.q.put(("msg", f"识别模型加载失败：{ex}"))
 
@@ -303,6 +327,7 @@ class YiTu(BaseTk):
     def refresh_grid(self):
         for w in self.grid_frame.winfo_children():
             w.destroy()
+        self._cards = []
         if not self.items:
             tk.Label(self.grid_frame, bg=BG, fg="#999", justify="center", font=("Microsoft YaHei UI", 11),
                      text="\n\n按 Ctrl+V 粘贴图片\n\n或把图片拖到这里\n\n或点上方「添加图片」\n\n可一次放多张批量翻译",
@@ -316,6 +341,7 @@ class YiTu(BaseTk):
         card = tk.Frame(self.grid_frame, bg="white", padx=6, pady=6, cursor="hand2",
                         highlightthickness=2, highlightbackground=ACCENT if sel else "#e3e5e9")
         card.grid(row=idx // 2, column=idx % 2, padx=6, pady=6, sticky="n")
+        self._cards.append(card)
         if it.thumb is None:
             try:
                 self._thumb(it)
@@ -328,6 +354,7 @@ class YiTu(BaseTk):
         tk.Label(card, text=text, bg="white", fg=color, font=("Microsoft YaHei UI", 9, "bold")).pack()
         for w in (card, img, *card.winfo_children()):
             w.bind("<Button-1>", lambda e, i=idx: self.select(i))
+            w.bind("<Double-1>", lambda e, i=idx: (self.select(i), self.open_viewer()))
 
     def update_card(self, idx):
         it = self.items[idx]
@@ -338,8 +365,10 @@ class YiTu(BaseTk):
         if not (0 <= idx < len(self.items)):
             return
         prev, self.cur = self.cur, idx
-        if prev != idx:
-            self.refresh_grid()
+        if prev != idx:  # 只改高亮边框，不重建卡片（否则双击缩略图会失效）
+            for i, card in enumerate(self._cards):
+                if card.winfo_exists():
+                    card.config(highlightbackground=ACCENT if i == idx else "#e3e5e9")
         self.fill_table()
         self.redraw()
 
@@ -359,6 +388,8 @@ class YiTu(BaseTk):
             self.detail_msg.config(text=it.error, fg="#e74c3c")
         elif it.blocks is None:
             self.detail_msg.config(text="还没翻译，点「全部翻译」或「重新翻译这张」。", fg="#888")
+        elif getattr(it, "engine", ""):
+            self.detail_msg.config(text=f"本张使用的翻译引擎：{it.engine}", fg="#888")
 
     def on_table_dclick(self, e):
         row, col = self.table.identify_row(e.y), self.table.identify_column(e.x)
@@ -398,29 +429,42 @@ class YiTu(BaseTk):
         ent.bind("<Escape>", lambda _e: (state.update(done=True), ent.destroy()))
 
     # ======================= 预览 =======================
+    def view_of(self, idx, want_result):
+        """返回 (要显示的图, 框列表, 是否译图)。原图上画出识别框，方便对照。"""
+        it = self.items[idx]
+        use_result = want_result and it.result is not None
+        img = it.result if use_result else self._original(it)
+        boxes = []
+        if not use_result:
+            sel = {int(r) for r in self.table.selection()} if idx == self.cur else set()
+            for i, b in enumerate(it.blocks or []):
+                color = "#e53935" if i in sel else ("#1e88e5" if b["use"] else "#9e9e9e")
+                boxes.append((*b["box"], color))
+        return img, boxes, use_result
+
+    @staticmethod
+    def _original(it):
+        if getattr(it, "_orig", None) is None:
+            it._orig = Image.open(it.path).convert("RGB")
+        return it._orig
+
     def redraw(self):
-        c = self.preview
-        c.delete("all")
         if self.cur is None or self.cur >= len(self.items):
+            self.preview.set_image(None)
             self.info.config(text="")
+            self._shown = None
             return
         it = self.items[self.cur]
-        use_result = self.show_result.get() and it.result is not None
-        img = it.result if use_result else Image.open(it.path).convert("RGB")
-        cw, ch = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
-        s = min((cw - 16) / img.width, (ch - 16) / img.height)
-        disp = img.resize((max(1, int(img.width * s)), max(1, int(img.height * s))), Image.LANCZOS)
-        self._photo = ImageTk.PhotoImage(disp)
-        ox, oy = (cw - disp.width) // 2, (ch - disp.height) // 2
-        c.create_image(ox, oy, anchor="nw", image=self._photo)
-        if not use_result:
-            sel = {int(r) for r in self.table.selection()}
-            for i, b in enumerate(it.blocks or []):
-                x1, y1, x2, y2 = (v * s for v in b["box"])
-                color = "#e53935" if i in sel else ("#1e88e5" if b["use"] else "#9e9e9e")
-                c.create_rectangle(ox + x1, oy + y1, ox + x2, oy + y2, outline=color, width=2)
+        img, boxes, use_result = self.view_of(self.cur, self.show_result.get())
+        self.preview.set_image(img, boxes, keep_view=self._shown == self.cur)  # 切原图/译图时保持放大位置
+        self._shown = self.cur
         self.info.config(text=f"第 {self.cur + 1}/{len(self.items)} 张 · {it.name} · {img.width}×{img.height}"
                               f" · {'译图' if use_result else '原图'}")
+
+    def open_viewer(self):
+        if self.cur is None:
+            return
+        Viewer(self)
 
     # ======================= 翻译 =======================
     def _process(self, idx, force=False):
@@ -437,6 +481,7 @@ class YiTu(BaseTk):
                 todo = [b for b in it.blocks if not b["en"]]
                 if todo:
                     out, used = translators.translate([b["text"] for b in todo], self.cfg)
+                    it.engine = used
                     for b, en in zip(todo, out):
                         b["en"] = en
                 it.result = self._render(it)
@@ -643,6 +688,87 @@ class YiTu(BaseTk):
             self._save_cfg(**vals)
             win.destroy()
         self._btn(win, "保存", ok, primary=True).grid(row=len(fields) + 1, column=1, sticky="e", pady=10)
+
+
+class Viewer(tk.Toplevel):
+    """单张大图查看窗口（最大化）：滚轮缩放、拖动、← → 切换、空格切换原图/译图。"""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.idx = app.cur
+        self.want_result = tk.BooleanVar(value=True)
+        self.configure(bg="white")
+        try:
+            self.iconbitmap(os.path.join(HERE, "assets", "icon.ico"))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.state("zoomed")
+        except tk.TclError:
+            self.geometry(f"{self.winfo_screenwidth()}x{self.winfo_screenheight()}")
+        bar = tk.Frame(self, bg="white", padx=10, pady=8)
+        bar.pack(fill="x")
+        b = app._btn
+        b(bar, "◀ 上一张", lambda: self.step(-1)).pack(side="left", padx=3)
+        b(bar, "下一张 ▶", lambda: self.step(1)).pack(side="left", padx=3)
+        tk.Frame(bar, width=14, bg="white").pack(side="left")
+        for txt, val in (("原图", False), ("译图", True)):
+            tk.Radiobutton(bar, text=txt, variable=self.want_result, value=val, command=lambda: self.show(True),
+                           indicatoron=False, width=6, relief="flat", bg="#eef0f3", selectcolor=ACCENT,
+                           font=("Microsoft YaHei UI", 10), cursor="hand2").pack(side="left", padx=2)
+        self.info = tk.Label(bar, text="", bg="white", fg="#555")
+        self.info.pack(side="left", padx=12)
+        b(bar, "关闭 Esc", self.destroy).pack(side="right", padx=3)
+        b(bar, "复制译图", self.copy).pack(side="right", padx=3)
+        b(bar, "💾 保存这张", self.save, primary=True).pack(side="right", padx=3)
+        b(bar, "适应窗口", lambda: self.view.fit()).pack(side="right", padx=3)
+        b(bar, "－", lambda: self.view.zoom_by(1 / 1.25)).pack(side="right", padx=3)
+        b(bar, "＋", lambda: self.view.zoom_by(1.25)).pack(side="right", padx=3)
+        b(bar, "100%", self.actual).pack(side="right", padx=3)
+        self.view = ZoomView(self, on_double=lambda: self.view.fit())
+        self.view.pack(fill="both", expand=True)
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Left>", lambda e: self.step(-1))
+        self.bind("<Right>", lambda e: self.step(1))
+        self.bind("<space>", lambda e: (self.want_result.set(not self.want_result.get()), self.show(True)))
+        self.bind("<plus>", lambda e: self.view.zoom_by(1.25))
+        self.bind("<equal>", lambda e: self.view.zoom_by(1.25))
+        self.bind("<minus>", lambda e: self.view.zoom_by(1 / 1.25))
+        self.after(80, self.show)
+        self.focus_set()
+
+    def show(self, keep=False):
+        items = self.app.items
+        if not items:
+            self.destroy()
+            return
+        self.idx = min(max(self.idx, 0), len(items) - 1)
+        it = items[self.idx]
+        img, boxes, use_result = self.app.view_of(self.idx, self.want_result.get())
+        self.view.set_image(img, boxes, keep_view=keep)
+        text = STATUS[it.status][0]
+        self.title(f"{APP} · 第 {self.idx + 1}/{len(items)} 张 · {it.name}")
+        self.info.config(text=f"第 {self.idx + 1}/{len(items)} 张 · {it.name} · {img.width}×{img.height} · "
+                              f"{'译图' if use_result else '原图'} · {text}   （空格切换原图/译图，← → 换图）")
+
+    def step(self, d):
+        self.idx = (self.idx + d) % max(1, len(self.app.items))
+        self.app.select(self.idx)
+        self.show()
+
+    def actual(self):
+        self.view.zoom_by(1.0 / self.view.s)
+
+    def save(self):
+        self.app.select(self.idx)
+        self.app.save_current()
+        self.show(True)
+        self.lift()
+
+    def copy(self):
+        self.app.select(self.idx)
+        self.app.copy_current()
 
 
 def main():

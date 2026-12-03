@@ -31,6 +31,10 @@ def estimate_colors(img, box):
     dist = np.linalg.norm(roi - bg, axis=1)
     thr = max(40, np.percentile(dist, 70))
     text_px = roi[dist >= thr]
+    if len(text_px) > 20:
+        # 只取笔画中心（离背景色最远的那部分像素），避免边缘抗锯齿把颜色冲淡
+        d2 = np.linalg.norm(text_px - bg, axis=1)
+        text_px = text_px[d2 >= np.percentile(d2, 60)]
     fg = np.median(text_px, axis=0) if len(text_px) else (255 - bg)
     return bg, fg, thr
 
@@ -54,11 +58,11 @@ def build_mask(img, box, bg, thr, pad=4):
 
 def fit_font(text, max_w, max_h, bold):
     path = FONT_BOLD if bold else FONT_REGULAR
-    size = int(max_h * 1.05)
+    size = int(max_h * 1.3)
     while size > 8:
         font = ImageFont.truetype(path, size)
         l, t, r, b = font.getbbox(text)
-        if r - l <= max_w and b - t <= max_h * 1.05:
+        if r - l <= max_w and b - t <= max_h * 1.12:
             return font
         size -= 1
     return ImageFont.truetype(path, 8)

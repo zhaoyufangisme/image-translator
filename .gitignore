@@ -1,0 +1,24 @@
+# 本机配置与密钥，绝不上传
+config.json
+*.key
+*secret*
+.env
+imgbb.txt
+
+# 图片与处理结果
+translated/
+out/
+src/
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.ocr.json
+uploaded.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
